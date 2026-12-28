@@ -24,7 +24,7 @@ jobs:
       - run: npm run check
       # Install pi-minimal-tools for the E2E compatibility suite and fd/ripgrep so pi does not download them on first start.
       - run: sudo apt-get update && sudo apt-get install -y ripgrep fd-find && sudo ln -s "$(command -v fdfind)" /usr/local/bin/fd
-      - run: npm install --prefix "$RUNNER_TEMP/deps" pi-minimal-tools @earendil-works/pi-tui@1.12.0
+      - run: npm install --prefix "$RUNNER_TEMP/deps" pi-minimal-tools @earendil-works/pi-tui@1.12.0 @earendil-works/pi-coding-agent@1.12.0
       - run: npm test
         env:
           PI_TEST_BIN: ${{ github.workspace }}/node_modules/.bin/pi
