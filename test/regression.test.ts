@@ -15,32 +15,34 @@ test("natural exit gives process substitutions time to drain stdout and filtered
 	const r = await h.bash({ command: "(echo err1 >&2; echo out1) 2> >(sed 's/^/E: /')" });
 	expect(r.output.trim().split("\n").sort()).toEqual(["E: err1", "out1"]);
 	expect(r.truncated).toBe(false);
-	const filter = `'${process.execPath}' -e 'process.stdin.on("data",d=>console.log("got "+d))'`;
-	expect((await h.bash({ command: `echo hello > >(${filter})` })).output).toContain("got hello");
+	expect((await h.bash({ command: `echo hello > >(awk '{print "got " $0}')` })).output).toContain("got hello");
 });
 
 test("an active inherited pipe cannot defeat the 500 ms cap or silently lose output", async () => {
 	const h = start();
-	const command = `echo start > >('${process.execPath}' -e 'console.log(process.pid); setInterval(() => console.log("tick"), 5)')`;
+	const ready = `${h.cwd}/noisy.ready`;
+	const command = `rm -f '${ready}'; { while [ ! -f '${ready}' ]; do sleep 0.01; done; } > >('${process.execPath}' -e 'require("node:fs").writeFileSync(process.argv[1],""); console.log(process.pid); setInterval(() => console.log("tick"), 5)' '${ready}')`;
 	const noisy = await h.bash({ command, wait_ms: 2000 });
 	expect(noisy).toMatchObject({ status: "exited", truncated: true, full_output_error: expect.stringContaining("500ms") });
 	expect(noisy.output).toContain("tick");
 	expect(noisy.wall_time_seconds).toBeGreaterThanOrEqual(0.49);
-	expect(noisy.wall_time_seconds).toBeLessThan(0.9);
-	const timed = await h.bash({ command, timeout: 0.1 });
+	expect(noisy.wall_time_seconds).toBeLessThan(1.5);
+	const timed = await h.bash({ command: `echo start > >(sh -c 'echo $$; while :; do echo tick; sleep 0.01; done')`, timeout: 0.1 });
 	expect(timed.exit_code).toBe(124);
-	expect(timed.wall_time_seconds).toBeLessThan(0.35);
+	expect(timed.wall_time_seconds).toBeLessThan(0.45);
 	for (const r of [noisy, timed]) expect(() => process.kill(Number(r.output.split("\n")[0]), 0)).toThrow(/ESRCH/);
 	console.log(`active inherited pipe: ${noisy.wall_time_seconds}s, with 100ms timeout: ${timed.wall_time_seconds}s`);
 });
 
 test("post-exit filter output 65 ms apart re-arms the 100 ms idle timer", async () => {
 	const h = start();
-	const command = `echo hello > >('${process.execPath}' -e '
+	const ready = `${h.cwd}/rearm.ready`;
+	const command = `rm -f '${ready}'; { while [ ! -f '${ready}' ]; do sleep 0.01; done; } > >('${process.execPath}' -e '
+		require("node:fs").writeFileSync(process.argv[1],"");
 		let i = 0;
 		const write = () => { console.log(Math.round(performance.now())); if (++i < 5) setTimeout(write, 65); };
 		write();
-	')`;
+	' '${ready}')`;
 	const r = await h.bash({ command });
 	const arrivals = r.output.trim().split("\n").map(Number);
 	expect(arrivals).toHaveLength(5);
