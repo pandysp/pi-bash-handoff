@@ -1,7 +1,11 @@
 {
-	"name": "pi-async-bash",
+	"name": "pi-bash-handoff",
 	"version": "0.1.0",
-	"description": "Run short Pi shell commands inline and get notified when longer jobs finish.",
+	"description": "Run short Pi shell commands inline and hand off longer jobs to the background automatically.",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/pandysp/pi-bash-handoff.git"
+	},
 	"keywords": [
 		"pi-package",
 		"pi",
@@ -11,6 +15,7 @@
 	"type": "module",
 	"files": [
 		"*.ts",
+		"CHANGELOG.md",
 		"DECISIONS.md"
 	],
 	"pi": {

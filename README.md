@@ -1,13 +1,19 @@
-# pi-async-bash
+# pi-bash-handoff
 
 Run short shell commands inline. If one takes more than **10 seconds**, Pi returns a job ID and keeps the same process running. When it finishes, Pi gets the exit code and the end of the output. No polling.
 
 For Pi **1.12.0+** on macOS and Linux. Uses Node and Pi's own modules. No production dependencies, build step or external scheduler.
 
-## Try it for one session
+## Install
 
 ```sh
-pi -e /Users/spannagel/dev/personal/pi-async-bash
+pi install npm:pi-bash-handoff
+```
+
+Or try it for one session:
+
+```sh
+pi -e npm:pi-bash-handoff
 ```
 
 Press **Alt+B** to move foreground commands into the background sooner. The footer shows how many are running. Use **`/bg`** to list them and **`/bg kill <id>`** to stop one. If bash is disabled or another extension already owns it, this extension leaves it alone. **Load sandbox or remote-shell extensions first** if they register bash inside `session_start`. Pi chooses the first registration in extension order.
@@ -56,7 +62,7 @@ Defaults in Pi's `settings.json`; no configuration required:
 
 ```json
 {
-  "asyncBash": {
+  "bashHandoff": {
     "waitMs": 10000,
     "promoteKey": "alt+b",
     "stallSecs": 300,

@@ -42,8 +42,8 @@ const defaults = { waitMs: 10000, promoteKey: "alt+b", stallSecs: 300, exitWaitM
 export function settings(raw: Partial<typeof defaults> = {}) {
 	const config = { ...defaults, ...raw };
 	for (const [key, scale] of [["waitMs", 1], ["stallSecs", 1000], ["exitWaitMins", 60000]] as const) {
-		checkTimer(`asyncBash.${key}`, config[key], scale);
+		checkTimer(`bashHandoff.${key}`, config[key], scale);
 	}
-	if (typeof config.promoteKey !== "string" || !config.promoteKey.trim()) throw new Error("Invalid asyncBash.promoteKey");
+	if (typeof config.promoteKey !== "string" || !config.promoteKey.trim()) throw new Error("Invalid bashHandoff.promoteKey");
 	return config;
 }

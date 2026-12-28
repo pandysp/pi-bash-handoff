@@ -52,17 +52,17 @@ function register(pi: ExtensionAPI, jobs: Jobs, config: ReturnType<typeof settin
 }
 
 // Runtime objects stay alive; the old extension API becomes invalid on reload.
-const handover = Symbol.for("pi-async-bash.handover.v1");
+const handover = Symbol.for("pi-bash-handoff.handover.v1");
 type Transfer = { jobs: Jobs; timer: NodeJS.Timeout };
 const transfers = ((globalThis as typeof globalThis & { [handover]?: Map<string, Transfer> })[handover] ??= new Map<string, Transfer>());
 
-export default function asyncBash(pi: ExtensionAPI) {
+export default function bashHandoff(pi: ExtensionAPI) {
 	let jobs: Jobs | undefined;
 	let removeKey: (() => void) | undefined;
 	// Unlike TERM and HUP, Ctrl+C has no Pi print-mode disposal handler.
 	const interrupt = async () => {
 		try { await jobs?.shutdown(); }
-		catch (error) { console.error("async-bash: interrupt cleanup failed", error); }
+		catch (error) { console.error("bash-handoff: interrupt cleanup failed", error); }
 		process.exit(130);
 	};
 	let config: ReturnType<typeof settings>;
@@ -72,7 +72,7 @@ export default function asyncBash(pi: ExtensionAPI) {
 		const previous = event.reason === "reload" ? transfers.get(id) : undefined;
 		const bash = pi.getAllTools().find(t => t.name === "bash");
 		if (process.platform === "win32" || bash?.sourceInfo.path !== "builtin:bash" || !pi.getActiveTools().includes("bash")) return;
-		config = settings((pi.getSettings() as { asyncBash?: Partial<typeof config> }).asyncBash);
+		config = settings((pi.getSettings() as { bashHandoff?: Partial<typeof config> }).bashHandoff);
 		if (previous) {
 			clearTimeout(previous.timer);
 			transfers.delete(id);
@@ -98,11 +98,11 @@ export default function asyncBash(pi: ExtensionAPI) {
 				return { consume: true };
 			});
 		}
-		const send = (text: string) => pi.sendMessage({ customType: "async-bash", content: text, display: true },
+		const send = (text: string) => pi.sendMessage({ customType: "bash-handoff", content: text, display: true },
 			{ triggerTurn: true, deliverAs: "steer" });
 		current.attach(send, (count, foreground) => {
 			canPromote = foreground && key !== "off";
-			if (ctx.hasUI) ctx.ui.setStatus("async-bash", count || canPromote
+			if (ctx.hasUI) ctx.ui.setStatus("bash-handoff", count || canPromote
 				? `bg: ${count} running${canPromote ? " · " + key + " to background" : ""}` : undefined);
 		});
 		for (const text of pending) send(text);

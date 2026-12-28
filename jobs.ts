@@ -104,7 +104,7 @@ export class Jobs {
 		this.resume = undefined;
 		if (expired) {
 			const pending = [...this.live.values()].filter(j => !j.input.is_daemon);
-			console.error(`async-bash: exitWaitMins=${minutes} reached; stopping ${pending.map(j => j.row().id).join(", ")}`);
+			console.error(`bash-handoff: exitWaitMins=${minutes} reached; stopping ${pending.map(j => j.row().id).join(", ")}`);
 			await Promise.all(pending.map(j => j.kill("budget")));
 		}
 	}
@@ -139,7 +139,7 @@ export class Jobs {
 
 		const uuid = randomUUID();
 		const id = uuid.slice(0, 8);
-		const log_path = join(tmpdir(), `pi-async-bash-${uuid}.log`);
+		const log_path = join(tmpdir(), `pi-bash-handoff-${uuid}.log`);
 		const started = performance.now();
 		let progress = started, lastUpdate = -Infinity;
 		let reason: "abort" | "budget" | "timeout" | "sleep" | undefined;

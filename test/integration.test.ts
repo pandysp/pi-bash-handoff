@@ -38,7 +38,7 @@ test("stock Pi metadata, configured shell + prefix, cwd, stdin EOF and nonintera
 });
 
 test("auto promotion preserves early output, log, exit status, bounded excerpt and the original result", async () => {
-	const h = started({ asyncBash: { waitMs: 180 } });
+	const h = started({ bashHandoff: { waitMs: 180 } });
 	const r = await h.running({ command: "echo EARLY; sleep 0.4; printf '%06000d' 1; echo END >&2; exit 8", name: "build" });
 	expect(r).toMatchObject({ status: "running", output: "EARLY\n", truncated: false });
 	expect(r.wall_time_seconds).toBeGreaterThanOrEqual(0.16);
@@ -80,7 +80,7 @@ test("wake_on during foreground promotes the live job, interrupts once, leaves i
 });
 
 test("one-shot silence watchdog resets on output; daemons and explicit zero stay quiet", async () => {
-	const h = started({ asyncBash: { stallSecs: 0.25 } });
+	const h = started({ bashHandoff: { stallSecs: 0.25 } });
 	const r = await h.running({ command: "printf '%04000d' 0; sleep 0.08; echo marker; sleep 30", background: true, notify_after_s: 0.65 });
 	await h.bash({ command: "echo server; sleep 30", wait_ms: 0, is_daemon: true });
 	await h.bash({ command: "echo quiet; sleep 30", wait_ms: 0, notify_after_s: 0 });
@@ -95,7 +95,7 @@ test("one-shot silence watchdog resets on output; daemons and explicit zero stay
 });
 
 test("non-daemons inherit stallSecs from settings and a cooperative process can clean up", async () => {
-	const h = started({ asyncBash: { stallSecs: 0.18 } });
+	const h = started({ bashHandoff: { stallSecs: 0.18 } });
 	const r = await h.running({ command: "trap 'echo cleaned; exit 0' TERM; echo ready; sleep 30", background: true });
 	await until(() => expect(h.messages()[0]).toContain("still running"));
 	expect(h.messages()[0]).toContain("ready");
@@ -205,22 +205,22 @@ test("shortcut consumes only when needed; /bg lists and kills; abort after promo
 	expect(h.key("\x1bb")).toBeUndefined();
 	const controller = new AbortController();
 	const promise = h.running({ command: "echo moving; sleep 30" }, controller.signal);
-	await until(() => expect(h.status).toHaveBeenCalledWith("async-bash", "bg: 0 running · alt+b to background"));
+	await until(() => expect(h.status).toHaveBeenCalledWith("bash-handoff", "bg: 0 running · alt+b to background"));
 	expect(h.key("\x1bb")).toEqual({ consume: true });
 	const r = await promise;
 	controller.abort();
 	expect(r.status).toBe("running");
-	expect(h.status).toHaveBeenLastCalledWith("async-bash", "bg: 1 running");
+	expect(h.status).toHaveBeenLastCalledWith("bash-handoff", "bg: 1 running");
 	await h.command("");
 	expect(h.notify).toHaveBeenCalledWith(expect.stringContaining(r.task_id), "info");
 	await h.command("kill " + r.task_id);
 	expect(h.messages()).toEqual([]);
-	expect(h.status).toHaveBeenLastCalledWith("async-bash", undefined);
+	expect(h.status).toHaveBeenLastCalledWith("bash-handoff", undefined);
 });
 
 test("promoteKey can change or be disabled; abort while foreground stops it", async () => {
 	for (const promoteKey of ["off", "alt+x"]) {
-		const h = started({ asyncBash: { promoteKey } });
+		const h = started({ bashHandoff: { promoteKey } });
 		const controller = new AbortController();
 		const pending = h.bash({ command: "echo working; sleep 30" }, controller.signal);
 		expect(h.key("\x1bb")).toBeUndefined();
@@ -328,7 +328,7 @@ test("pi-minimal-tools: grouped summary, collapsed preview and full expanded row
 }, 15_000);
 
 test("headless wait budget stops and reports an unfinished finite job before shutdown", async () => {
-	const h = started({ asyncBash: { exitWaitMins: 0.003 } });
+	const h = started({ bashHandoff: { exitWaitMins: 0.003 } });
 	Object.assign(h.ctx, { mode: "print", hasUI: false });
 	const r = await h.running({ command: "echo $$; exec sleep 30", background: true });
 	const start = performance.now();

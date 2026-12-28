@@ -15,7 +15,7 @@ function fixture(mode: string, code: string, exitWaitMins = 30) {
 	const cleanup = () => rmSync(cwd, { force: true, recursive: true });
 	writeFileSync(join(cwd, "settings.json"), JSON.stringify({
 		...(mode === "abort" ? { defaultTools: ["bash"] } : { defaultTools: ["+codemode"], codemode: { mode: "only" } }),
-		shellCommandPrefix: "export PREFIX=ok", asyncBash: { waitMs: mode === "abort" ? 10000 : 300, exitWaitMins },
+		shellCommandPrefix: "export PREFIX=ok", bashHandoff: { waitMs: mode === "abort" ? 10000 : 300, exitWaitMins },
 	}));
 	const path = mode === "print" ? join(cwd, "package") : root;
 	const extensions = mode === "rpc" ? [path, minimal] : [minimal, path];
@@ -121,7 +121,7 @@ test.concurrent.each(["during", "after"])("real RPC: completion %s reload wakes 
 				expect(e.success, line).toBe(true);
 				if (when === "after" && e.data?.disposition === "handled") writeFileSync(join(cwd, "released"), "");
 			}
-			if (e.type === "message_end" && e.message.customType === "async-bash") wakes.push(e.message.content);
+			if (e.type === "message_end" && e.message.customType === "bash-handoff") wakes.push(e.message.content);
 			if (e.type === "tool_execution_end" && e.toolName === "codemode") {
 				expect(e.isError, line).toBeFalsy();
 				results.push(JSON.parse(e.result.content.at(-1).text));

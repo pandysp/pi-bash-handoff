@@ -11,7 +11,7 @@
 - **“Single canonical append-only .log file per job”** over a second spill file. Closed stdin, noninteractive environment, process groups and an initial 50 ms pipe drain bound (revised after load testing below). Preserve jobs over reload, not over quit. Daemons never hold the batch or headless exit.
 - **“Minimal UI”** over progress dashboards. One footer, one shortcut, one slash command. Guard against duplicate work and sleep-only background calls. Independent review precedes global installation.
 
-## Agent · pi-async-bash implementation session
+## Agent · pi-bash-handoff implementation session
 
 - [Pi adapter](index.ts): ask Pi's public bash operations hook for its prefixed command and environment instead of duplicating session-variable logic. Own the child because stock operations don't expose the process group. Keep Pi's renderers, not a second output accumulator.
 - [Jobs](jobs.ts) and [batches](batch.ts): seal at `turn_end`, not the first exit, so sequential launches in one codemode script still coalesce. A promise releases headless settle on a wake, cancellation or wait limit. A session-keyed handover buffers events while Pi's old API is invalid; unclaimed jobs stop after one minute.

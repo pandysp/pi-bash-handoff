@@ -65,7 +65,7 @@ test.each([true, false])("Esc returns partial output and an accurate log referen
 	const h = start();
 	const abort = new AbortController();
 	const update = vi.fn();
-	const command = (removed ? "rm -f ./pi-async-bash-*.log; " : "") + "seq 1 20000; echo IMPORTANT; sleep 15";
+	const command = (removed ? "rm -f ./pi-bash-handoff-*.log; " : "") + "seq 1 20000; echo IMPORTANT; sleep 15";
 	const run = h.call("bash", { command }, abort.signal, update);
 	await vi.waitFor(() => expect(JSON.stringify(update.mock.calls.at(-1))).toContain("IMPORTANT"));
 	abort.abort();
@@ -125,7 +125,7 @@ test("trailing live update includes a short burst before a pause", async () => {
 
 test("a command removing its private scratch log doesn't turn success into ENOENT", async () => {
 	const h = start();
-	const r = await h.bash({ command: 'rm -f ./pi-async-bash-*.log; echo fine' });
+	const r = await h.bash({ command: 'rm -f ./pi-bash-handoff-*.log; echo fine' });
 	expect(r).toMatchObject({ output: "fine\n", exit_code: 0 });
 });
 
@@ -221,7 +221,7 @@ test("reload with no live jobs delivers an unsealed batch’s held report exactl
 
 test("missing oversized log returns the tail and warns instead of advertising a nonexistent file", async () => {
 	const h = start();
-	const r = await h.call("bash", { command: "rm -f ./pi-async-bash-*.log; seq 1 20000; echo LAST; exit 7" });
+	const r = await h.call("bash", { command: "rm -f ./pi-bash-handoff-*.log; seq 1 20000; echo LAST; exit 7" });
 	expect(r.structuredContent).toMatchObject({
 		exit_code: 7, output: expect.stringContaining("LAST"), truncated: true, full_output_error: expect.stringContaining("ENOENT"),
 	});
