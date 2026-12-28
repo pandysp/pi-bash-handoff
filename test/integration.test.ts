@@ -130,7 +130,7 @@ test("grandchild inherits stdout and ignores TERM; shell exit stays prompt and r
 	await until(() => expect(() => process.kill(Number(r.output), 0)).toThrow(/ESRCH/));
 });
 
-test("50ms FD cap is independent of group termination", async () => {
+test("100ms FD idle limit is independent of group termination", async () => {
 	const h = started();
 	// Give an independent session the same stdout; it must still be alive when
 	// bash returns. The test owns this one process and always removes it.
@@ -141,7 +141,7 @@ test("50ms FD cap is independent of group termination", async () => {
 	try {
 		expect(process.kill(pid, 0)).toBe(true);
 		expect(r.status).toBe("exited");
-		expect(r.wall_time_seconds).toBeGreaterThanOrEqual(0.048);
+		expect(r.wall_time_seconds).toBeGreaterThanOrEqual(0.098);
 	} finally {
 		process.kill(pid, "SIGKILL");
 	}
@@ -189,7 +189,7 @@ test("guards, duplicate cwd normalization and restart after kill", async () => {
 	for (const command of ["sleep 30", "/bin/sleep 30 &", "sleep 1; sleep 2"]) {
 		await expect(h.bash({ command, background: true })).rejects.toThrow(/Don't background sleep/);
 	}
-	await expect(h.bash({ command: "sleep 30", wait_ms: 40 })).rejects.toThrow(/Don't background sleep/);
+	await expect(h.bash({ command: "sleep 30", wait_ms: 40 })).rejects.toThrow(/exceeds wait_ms=40/);
 	await expect(h.bash({ command: "true", wake_on: "[" })).rejects.toThrow(/regular expression/);
 	await expect(h.kill()).rejects.toThrow(/missing id/);
 	const job = { command: "echo go; sleep 30", background: true };
@@ -327,16 +327,16 @@ test("pi-minimal-tools: grouped summary, collapsed preview and full expanded row
 	expect(draw()).not.toContain("printf");
 }, 15_000);
 
-test("headless wait budget releases an unfinished finite job for shutdown", async () => {
+test("headless wait budget stops and reports an unfinished finite job before shutdown", async () => {
 	const h = started({ asyncBash: { exitWaitMins: 0.003 } });
 	Object.assign(h.ctx, { mode: "print", hasUI: false });
 	const r = await h.running({ command: "echo $$; exec sleep 30", background: true });
 	const start = performance.now();
 	await h.event("agent_before_settle", { outcome: "completed" });
 	expect(performance.now() - start).toBeGreaterThan(150);
-	expect((await h.list())[0].status).toBe("running");
-	const pid = Number(read(r.log_path).trim());
-	await h.shutdown();
+	expect((await h.list())[0].status).toBe("killed");
+	const pid = Number(read(r.log_path).split("\n")[0]);
 	expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);
-	expect(h.messages()).toEqual([]);
+	expect(h.messages()).toEqual([expect.stringContaining("exitWaitMins")]);
+	expect(h.messages()[0]).toContain(r.task_id);
 });

@@ -43,17 +43,40 @@ test("a turn stays open for later launches and a straggler holds results for at 
 test("regex sees split CRLF lines, throttles bursts and caps at 10", () => {
 	vi.useFakeTimers();
 	const send = vi.fn();
-	const feed = watcher("(?i)^ready", send);
+	const { feed } = watcher("(?i)^ready", send);
 	for (let i = 0; i < 13; i++) {
 		feed("ignored\nRea");
 		feed("dy " + i + "\r\nREADY\n");
 		feed("READY\n");
 		vi.advanceTimersByTime(1000);
 	}
-	expect(send.mock.calls).toEqual(Array.from({ length: 10 }, (_, i) => ["Ready " + i]));
+	expect(send.mock.calls).toEqual(Array.from({ length: 10 }, (_, i) => [`Ready ${i}\nREADY`]));
 });
 
 test("runaway regex cannot hang the main event loop", () => {
-	const feed = watcher("^(a+)+$", vi.fn());
-	expect(() => feed("a".repeat(200) + "!\n")).toThrow(/timed out/);
+	const events = vi.fn();
+	const { feed } = watcher("^(a+)+$", events);
+	feed("a".repeat(200) + "!\n");
+	feed("aaa\n");
+	expect(events.mock.calls).toEqual([[undefined]]);
+});
+
+test("wake_on keeps the first and newest hits, marks overflow and bounds UTF-8 bytes", () => {
+	vi.useFakeTimers();
+	const send = vi.fn();
+	const watch = watcher(".*", send);
+	watch.feed("ready\n");
+	for (let i = 0; i < 12; i++) watch.feed("🍎".repeat(300) + i + " ERROR\n");
+	watch.feed("ERROR crashed\n");
+	vi.advanceTimersByTime(999);
+	expect(send).toHaveBeenCalledOnce();
+	vi.advanceTimersByTime(1);
+	expect(send).toHaveBeenCalledTimes(2);
+	const burst = send.mock.calls[1][0];
+	expect(burst).toContain("0 ERROR");
+	expect(burst).toContain("[more matches in log]");
+	expect(burst).toContain("ERROR crashed");
+	expect(Buffer.byteLength(burst)).toBeLessThanOrEqual(1024);
+	watch.stop();
+	expect(vi.getTimerCount()).toBe(0);
 });

@@ -51,7 +51,8 @@ export function launch(shell: ShellConfig, ctx: BashSpawnContext, path: string, 
 	}
 	const log = createWriteStream(path, { fd });
 	const pid = child.pid;
-	let draining: NodeJS.Timeout | undefined;
+	let idle: NodeJS.Timeout | undefined, limit: NodeJS.Timeout | undefined;
+	let warning: string | undefined;
 	let stopping: Promise<void> | undefined;
 	let failure: Error | undefined;
 	const force = () => pid && signalGroup(pid, "SIGKILL");
@@ -76,27 +77,35 @@ export function launch(shell: ShellConfig, ctx: BashSpawnContext, path: string, 
 	for (const pipe of [child.stdout, child.stderr]) {
 		pipe.on("error", fail).on("data", chunk => {
 			if (failure) return;
+			if (!stopping) idle?.refresh();
 			try { data(chunk); } catch (error) { fail(error as Error); }
 		}).pipe(log, { end: false });
 	}
 	child.once("error", fail);
 	child.once("exit", () => {
-		// Even a successful shell may have left descendants holding its pipes.
-		stop();
-		draining = setTimeout(() => {
+		// Allow post-exit filters to drain, but don't wait on a quiet
+		// inherited pipe or let a noisy descendant extend the wait forever.
+		const cutoff = (ms: number, kind: string) => setTimeout(() => {
+			warning = `Inherited pipe hit ${ms}ms ${kind} limit; output may be incomplete.`;
 			child.stdout.destroy();
 			child.stderr.destroy();
-		}, 50);
+		}, ms);
+		idle = cutoff(100, "idle");
+		limit = cutoff(500, "drain");
 	});
 	const done = new Promise<number>((resolve) => {
 		child.once("close", (code, signal) => {
-			clearTimeout(draining);
+			clearTimeout(idle);
+			clearTimeout(limit);
+			stop();
 			resolve(code ?? (signal ? 128 + constants.signals[signal] : 1));
 		});
 	});
 	return {
 		stop, force,
-		get active() { return !!pid && !stopping; },
+		get warning() { return warning; },
+		get active() { return !!pid && !idle && !stopping; },
+		get stopping() { return !!stopping; },
 		async finish() {
 			const exit = await done;
 			await stopping;

@@ -14,7 +14,7 @@ function register(pi: ExtensionAPI, jobs: Jobs, config: ReturnType<typeof settin
 	pi.registerTool({
 		...stock,
 		parameters: bashInput, outputSchema: bashOutput,
-		description: `Run a shell command. After ${config.waitMs}ms by default, return a running job without restarting it. Combined stdout/stderr; read log_path for details.`,
+		description: `Run a shell command. After ${config.waitMs}ms by default, return a running job without restarting it. Combined stdout/stderr; read log_path for details. Use background:true, not & or nohup: shell exit also stops descendants.`,
 		promptGuidelines: [...(stock.promptGuidelines ?? []),
 			"Use bash background:true for long work, is_daemon:true for servers. On status running, continue other work or end your turn. Pi sends the result; don't sleep, poll or rerun."],
 		async execute(id, input, signal, update, ctx) {
@@ -54,16 +54,22 @@ function register(pi: ExtensionAPI, jobs: Jobs, config: ReturnType<typeof settin
 // Runtime objects stay alive; the old extension API becomes invalid on reload.
 const handover = Symbol.for("pi-async-bash.handover.v1");
 type Transfer = { jobs: Jobs; timer: NodeJS.Timeout };
-const transfers = ((globalThis as typeof globalThis & { [handover]?: Map<string, Transfer> })[handover] ??= new Map());
+const transfers = ((globalThis as typeof globalThis & { [handover]?: Map<string, Transfer> })[handover] ??= new Map<string, Transfer>());
 
 export default function asyncBash(pi: ExtensionAPI) {
 	let jobs: Jobs | undefined;
 	let removeKey: (() => void) | undefined;
+	// Unlike TERM and HUP, Ctrl+C has no Pi print-mode disposal handler.
+	const interrupt = async () => {
+		try { await jobs?.shutdown(); }
+		catch (error) { console.error("async-bash: interrupt cleanup failed", error); }
+		process.exit(130);
+	};
 	let config: ReturnType<typeof settings>;
 
 	pi.on("session_start", (event, ctx) => {
 		const id = ctx.sessionManager.getSessionId();
-		const previous = event.reason === "reload" && transfers.get(id);
+		const previous = event.reason === "reload" ? transfers.get(id) : undefined;
 		const bash = pi.getAllTools().find(t => t.name === "bash");
 		if (process.platform === "win32" || bash?.sourceInfo.path !== "builtin:bash" || !pi.getActiveTools().includes("bash")) return;
 		config = settings((pi.getSettings() as { asyncBash?: Partial<typeof config> }).asyncBash);
@@ -71,9 +77,17 @@ export default function asyncBash(pi: ExtensionAPI) {
 			clearTimeout(previous.timer);
 			transfers.delete(id);
 		}
-		const current: Jobs = previous ? previous.jobs : new Jobs();
+		// Snapshot through the v1 handover API. Even the last job may have
+		// finished during reload; carry its report, not a stale runtime.
+		const old = previous?.jobs;
+		const pending: string[] = [];
+		let live = false;
+		old?.attach(text => pending.push(text), (count, foreground) => { live = count > 0 || foreground; });
+		const current = old && live ? old : new Jobs(old?.list());
 		jobs = current;
-		if (!previous) process.once("exit", current.force);
+		if (old) process.off("exit", old.force);
+		process.once("exit", current.force);
+		if (ctx.mode === "print" || ctx.mode === "json") process.once("SIGINT", interrupt);
 		register(pi, current, config, ctx.cwd);
 		const key = config.promoteKey;
 		let canPromote = false;
@@ -84,12 +98,14 @@ export default function asyncBash(pi: ExtensionAPI) {
 				return { consume: true };
 			});
 		}
-		current.attach(text => pi.sendMessage({ customType: "async-bash", content: text, display: true },
-			{ triggerTurn: true, deliverAs: "steer" }), (count, foreground) => {
+		const send = (text: string) => pi.sendMessage({ customType: "async-bash", content: text, display: true },
+			{ triggerTurn: true, deliverAs: "steer" });
+		current.attach(send, (count, foreground) => {
 			canPromote = foreground && key !== "off";
 			if (ctx.hasUI) ctx.ui.setStatus("async-bash", count || canPromote
 				? `bg: ${count} running${canPromote ? " · " + key + " to background" : ""}` : undefined);
 		});
+		for (const text of pending) send(text);
 	});
 
 	pi.on("turn_start", () => jobs?.beginTurn());
@@ -110,11 +126,13 @@ export default function asyncBash(pi: ExtensionAPI) {
 	});
 	pi.on("session_shutdown", async (event, ctx) => {
 		removeKey?.();
+		process.off("SIGINT", interrupt);
 		const current = jobs;
 		if (!current) return;
 		jobs = undefined;
 		current.send = current.status = undefined;
 		if (event.reason === "reload") {
+			current.endTurn();
 			const id = ctx.sessionManager.getSessionId();
 			const timer = setTimeout(async () => {
 				transfers.delete(id);

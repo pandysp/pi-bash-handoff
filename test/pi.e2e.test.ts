@@ -4,24 +4,47 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { expect, test } from "vitest";
+import { setTimeout as delay } from "node:timers/promises";
+import { expect, test, vi } from "vitest";
 
 const root = process.cwd();
 const minimal = process.env.PI_MINIMAL_TOOLS ?? resolve(root, "../pi-minimal-tools");
 const bin = process.env.PI_TEST_BIN ?? "pi";
-function fixture(mode: string, code: string) {
+function fixture(mode: string, code: string, exitWaitMins = 30) {
 	const cwd = mkdtempSync(join(tmpdir(), "async-pi-"));
 	const cleanup = () => rmSync(cwd, { force: true, recursive: true });
 	writeFileSync(join(cwd, "settings.json"), JSON.stringify({
-		defaultTools: ["+codemode"], codemode: { mode: "only" }, shellCommandPrefix: "export PREFIX=ok",
-		asyncBash: { waitMs: 300 },
+		...(mode === "abort" ? { defaultTools: ["bash"] } : { defaultTools: ["+codemode"], codemode: { mode: "only" } }),
+		shellCommandPrefix: "export PREFIX=ok", asyncBash: { waitMs: mode === "abort" ? 10000 : 300, exitWaitMins },
 	}));
 	const path = mode === "print" ? join(cwd, "package") : root;
 	const extensions = mode === "rpc" ? [path, minimal] : [minimal, path];
-	const args = ["--no-session", "-na", "-nc", "-ns", ...extensions.flatMap(e => ["-e", e]),
-		"-e", join(root, "test/provider.ts"), "--model", "fixture/local"];
+	const provider = join(root, "test/provider.ts");
+	// Signal probes precede our blocking settle hook. Reload probes follow detach.
+	if (mode === "rpc") extensions.push(provider);
+	else extensions.unshift(provider);
+	const args = ["--no-session", "-na", "-nc", "-ns", ...extensions.flatMap(e => ["-e", e]), "--model", "fixture/local"];
 	const env = { ...process.env, PI_CODING_AGENT_DIR: cwd, PI_OFFLINE: "1", TMPDIR: cwd, TEST_SCRIPT: code };
 	return { cwd, args, cleanup, options: { cwd, env, timeout: 20000 } };
+}
+
+function rpc(mode: "rpc" | "abort", script: string, release = "") {
+	const { args, cwd, options, cleanup } = fixture(mode, script);
+	const pi = spawn(bin, [...args, "--mode", "rpc"], { ...options, env: { ...options.env, TEST_RELEASE: release } });
+	const closed = new Promise<number | null>(resolve => pi.on("close", resolve));
+	let stderr = "";
+	pi.stderr.on("data", data => stderr += data);
+	return {
+		cwd, events: createInterface({ input: pi.stdout }),
+		send: (type: string, message?: string) => pi.stdin.write(JSON.stringify({ type, message }) + "\n"),
+		async close() {
+			pi.stdin.end();
+			const code = await closed;
+			cleanup();
+			expect(code, stderr).toBe(0);
+			expect(stderr).toBe("");
+		},
+	};
 }
 
 const script = `
@@ -80,28 +103,23 @@ for (const mode of ["json", "print"]) {
 	}, 23_000);
 }
 
-test.concurrent("real RPC: after reload a completion wakes idle Pi and the new runtime stops the same daemon", async () => {
+test.concurrent.each(["during", "after"])("real RPC: completion %s reload wakes idle Pi; same daemon is reaped", async when => {
 	const code = `
 		const job = (await tools.bg({action:"list"})).jobs.find(j => j.is_daemon);
 		if (job) return (await tools.bg({action:"kill", id:job.id})).jobs[0];
 		await tools.bash({command:"until test -e released; do sleep 0.05; done; echo AFTER_RELOAD", background:true, timeout:15});
 		return await tools.bash({command:"echo $$; exec sleep 60", is_daemon:true, wait_ms:300});
 	`;
-	const { args, cwd, options, cleanup } = fixture("rpc", code);
-	const pi = spawn(bin, [...args, "--mode", "rpc"], options);
-	const closed = new Promise<number | null>(resolve => pi.on("close", resolve));
-	let stderr = "";
-	pi.stderr.on("data", data => stderr += data);
-	const prompt = (message: string) => pi.stdin.write(JSON.stringify({ type: "prompt", message }) + "\n");
+	const { cwd, events, send, close } = rpc("rpc", code, when);
 	const results = [];
 	const wakes = [];
 	try {
-		prompt("start");
-		for await (const line of createInterface({ input: pi.stdout })) {
+		send("prompt", "start");
+		for await (const line of events) {
 			const e = JSON.parse(line);
 			if (e.type === "response") {
 				expect(e.success, line).toBe(true);
-				if (e.data?.disposition === "handled") writeFileSync(join(cwd, "released"), "");
+				if (when === "after" && e.data?.disposition === "handled") writeFileSync(join(cwd, "released"), "");
 			}
 			if (e.type === "message_end" && e.message.customType === "async-bash") wakes.push(e.message.content);
 			if (e.type === "tool_execution_end" && e.toolName === "codemode") {
@@ -111,20 +129,120 @@ test.concurrent("real RPC: after reload a completion wakes idle Pi and the new r
 			if (e.type === "agent_settled") {
 				if (results.length === 2) break;
 				expect(results).toHaveLength(1);
-				prompt("/test-reload");
+				send("prompt", "/test-reload");
 			}
 		}
-		pi.stdin.end();
-		expect(await closed, stderr).toBe(0);
-		expect(stderr).toBe("");
 		expect(wakes).toEqual([expect.stringContaining("AFTER_RELOAD")]);
 		const [start, stop] = results;
 		expect(start.status).toBe("running");
 		expect(stop).toMatchObject({ status: "killed", id: start.task_id, log_path: start.log_path });
 		expect(() => process.kill(Number(start.output), 0)).toThrow(/ESRCH/);
 	} finally {
-		pi.stdin.end();
-		await closed;
-		cleanup();
+		await close();
 	}
 }, 23_000);
+
+for (const [signal, status] of [["SIGTERM", 143], ["SIGHUP", 129], ["SIGINT", 130]] as const) {
+	test.concurrent(`one ${signal} interrupts real pi -p during unlimited settle and reaps the group`, async () => {
+		const script = `return await tools.bash({command:"trap '' TERM; sleep 6 & echo $$ $! > pids; wait",background:true})`;
+		const { args, cwd, options, cleanup } = fixture("signal", script, 0);
+		const child = spawn(bin, [...args, "-p", "start"], {
+			...options, env: { ...options.env, TEST_SETTLE: "1" }, stdio: "ignore",
+		});
+		const closed = new Promise<[number | null, NodeJS.Signals | null]>(resolve =>
+			child.on("close", (code, sig) => resolve([code, sig])));
+		try {
+			await vi.waitFor(() => {
+				expect(existsSync(join(cwd, "settling")) && existsSync(join(cwd, "pids"))).toBe(true);
+			}, { timeout: 9000 });
+			await delay(80);
+			const ids = readFileSync(join(cwd, "pids"), "utf8").trim().split(" ").map(Number);
+			const start = performance.now();
+			expect(child.kill(signal)).toBe(true);
+			const [code, sig] = await closed;
+			const elapsed = Math.round(performance.now() - start);
+			expect(ids).toHaveLength(2);
+			for (const pid of ids) expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);
+			console.log(`${signal} while settling: ${elapsed}ms, exit ${code ?? sig}, both PIDs gone`);
+			expect(elapsed).toBeLessThan(2000);
+			expect([code, sig]).toEqual([status, null]);
+		} finally {
+			if (child.exitCode === null && !child.signalCode) child.kill("SIGTERM");
+			await closed;
+			cleanup();
+		}
+	}, 20000);
+}
+
+async function runPrint(script: string, exitWaitMins?: number) {
+	const { args, cwd, options, cleanup } = fixture("headless", script, exitWaitMins);
+	try {
+		const run = promisify(execFile)(bin, [...args, "-p", "start"], options);
+		run.child.stdin!.end();
+		const { stderr, stdout } = await run;
+		const requests = readFileSync(join(cwd, "requests.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
+		const events = requests.slice(2).map(r => JSON.stringify(r.messages.at(-1)));
+		const path = join(cwd, "pid");
+		const pid = existsSync(path) ? Number(readFileSync(path, "utf8")) : undefined;
+		return { stderr, stdout, events, pid };
+	} finally {
+		cleanup();
+	}
+}
+
+test.concurrent("print wait expiry reports the stopped job and flushes its finished sibling", async () => {
+	const code = `
+		await tools.bash({background:true,command:"echo RESULT_A"});
+		return await tools.bash({background:true,command:"echo $$ > pid; exec sleep 15"});
+	`;
+	const { stderr, stdout, events, pid } = await runPrint(code, 0.006);
+	expect(pid).toBeGreaterThan(1);
+	expect(() => process.kill(pid!, 0)).toThrow(/ESRCH/);
+	expect(stderr).toContain("exitWaitMins");
+	expect(stdout).toContain("reply-3");
+	expect(events).toHaveLength(1);
+	expect(events[0]).toContain("exited with code 0");
+	expect(events[0]).toContain("RESULT_A");
+	expect(events[0]).toContain("exitWaitMins");
+}, 15000);
+
+test.concurrent("real RPC abort retains partial output of a foreground bash call", async () => {
+	const { cwd, events, send, close } = rpc("abort", "echo $$ > pid; echo IMPORTANT; exec sleep 15");
+	try {
+		send("prompt", "start");
+		let partial, result;
+		for await (const line of events) {
+			const e = JSON.parse(line);
+			if (e.type === "response") expect(e.success, line).toBe(true);
+			if (e.type === "tool_execution_update" && line.includes("IMPORTANT")) {
+				partial = true;
+				send("abort");
+			}
+			if (e.type === "tool_execution_end") result = e;
+			if (e.type === "agent_settled") break;
+		}
+		expect(partial).toBe(true);
+		expect(result).toMatchObject({ toolName: "bash", isError: true });
+		expect(result.result.content[0].text).toMatch(/IMPORTANT[\s\S]*Command aborted/);
+		expect(() => process.kill(Number(readFileSync(join(cwd, "pid"), "utf8")), 0)).toThrow(/ESRCH/);
+	} finally {
+		await close();
+	}
+}, 23000);
+
+test.concurrent("real Pi groups distinct wake_on hits across headless waits", async () => {
+	const command = `'${process.execPath}' -e '
+		setTimeout(() => console.log("ready"), 300);
+		setTimeout(() => console.log("ERROR crashed\\nERROR second"), 500);
+		setTimeout(() => console.log("done"), 1800);
+	'`;
+	const script = `return await tools.bash({command:${JSON.stringify(command)}, background:true, wake_on:"ready|ERROR"});`;
+	const { stderr, stdout, events } = await runPrint(script);
+	expect(stderr).toBe("");
+	expect(events).toHaveLength(3);
+	expect(events[0]).toContain("wake_on matched");
+	expect(events[0]).toContain("ready");
+	expect(events[1]).toContain("ERROR crashed\\nERROR second");
+	expect(events[2]).toContain("exited with code 0");
+	expect(stdout).toContain("reply-5");
+}, 15000);

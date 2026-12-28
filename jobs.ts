@@ -1,11 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BashSpawnContext, ShellConfig, createBashToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Batch } from "./batch";
-import { Output, excerpt } from "./output";
-import type { Input, Row, settings } from "./schema";
+import { Output } from "./output";
+import { checkTimer, type Input, type Row, type settings } from "./schema";
 import { launch } from "./shell";
 import { watcher } from "./watch";
 
@@ -18,24 +17,37 @@ type Live = {
 	background: boolean;
 	promote: () => void;
 	force: () => void;
-	kill: () => Promise<Row>;
+	kill: (reason?: "budget") => Promise<Row>;
 };
 const content = (text: string) => [{ type: "text" as const, text }];
 const seconds = (since: number) => Math.round(performance.now() - since) / 1000;
-function sleepOnly(command: string) {
-	const parts = command.split(/[;&\n]+/).map(s => s.trim()).filter(Boolean);
-	return parts.length && parts.every(p => /^(?:(?:exec|command)\s+)?(?:\/[\w.-]+)*\/?sleep(?:\s+(?:[\d.]+[smhd]?|infinity))+$/i.test(p));
+// Recognize only literal sleep commands, never arbitrary shell expressions.
+function sleepMs(command: string) {
+	const parts = command.toLowerCase().split(/[;&\n]+/).map(s => s.trim()).filter(Boolean);
+	if (!parts.length) return;
+	let ms = 0;
+	for (const part of parts) {
+		const match = /^(?:(?:exec|command)\s+)?(?:\/[\w.-]+)*\/?sleep\s+(.+)$/.exec(part);
+		if (!match) return;
+		for (const duration of match[1].split(/\s+/)) {
+			const [, n, unit] = /^(\d+(?:\.\d*)?|\.\d+|infinity)([smhd]?)$/.exec(duration) ?? [];
+			if (!n) return;
+			ms += (n === "infinity" ? Infinity : Number(n)) * ({ m: 60, h: 3600, d: 86400 }[unit] ?? 1) * 1000;
+		}
+	}
+	return ms;
 }
 
 export class Jobs {
 	private live = new Map<string, Live>();
-	private recent: Row[] = [];
 	private batch?: Batch;
 	private resume?: () => void;
 	private closed = false;
 	private queue: string[] = [];
 	send?: (text: string) => void;
 	status?: (running: number, foreground: boolean) => void;
+
+	constructor(private recent: Row[] = []) {}
 
 	attach(send: NonNullable<Jobs["send"]>, status: NonNullable<Jobs["status"]>) {
 		this.send = send;
@@ -77,15 +89,24 @@ export class Jobs {
 
 	async settle(minutes: number, signal?: AbortSignal) {
 		if (signal?.aborted || !this.hasFinite()) return;
-		const { promise, resolve } = Promise.withResolvers<void>();
-		const resume = () => resolve();
+		// In Pi 1.12 ctx.signal may already be gone. Pi's TERM/HUP handlers
+		// wait for idle before session_shutdown can reap the children.
+		const { promise, resolve } = Promise.withResolvers<boolean>();
+		const resume = () => resolve(false);
 		this.resume = resume;
-		const timer = minutes ? setTimeout(resolve, minutes * 60_000) : undefined;
+		const timer = minutes ? setTimeout(() => resolve(true), minutes * 60_000) : undefined;
 		signal?.addEventListener("abort", resume, { once: true });
-		await promise;
+		process.once("SIGTERM", resume).once("SIGHUP", resume);
+		const expired = await promise;
 		clearTimeout(timer);
+		process.off("SIGTERM", resume).off("SIGHUP", resume);
 		signal?.removeEventListener("abort", resume);
 		this.resume = undefined;
+		if (expired) {
+			const pending = [...this.live.values()].filter(j => !j.input.is_daemon);
+			console.error(`async-bash: exitWaitMins=${minutes} reached; stopping ${pending.map(j => j.row().id).join(", ")}`);
+			await Promise.all(pending.map(j => j.kill("budget")));
+		}
 	}
 
 	async shutdown() {
@@ -102,11 +123,17 @@ export class Jobs {
 		const { command, name, is_daemon = false, timeout } = input;
 		const wait = input.background ? 0 : input.wait_ms ?? config.waitMs;
 		const stall = input.notify_after_s ?? (is_daemon ? 0 : config.stallSecs);
-		const sleep = sleepOnly(command);
-		const advice = "Don't background sleep. Run the actual work with background: true; Pi notifies you on exit.";
-		if (sleep && !wait) throw new Error(advice);
+		checkTimer("wait_ms", input.wait_ms ?? wait);
+		checkTimer("notify_after_s", stall, 1000);
+		if (timeout !== undefined) checkTimer("timeout", timeout, 1000);
+		const sleep = sleepMs(command);
+		const advice = "Run the actual work with background: true; Pi notifies you on exit.";
+		const sleepError = `Don't background sleep. ${advice}`;
+		const wouldPromote = timeout === undefined || wait < timeout * 1000;
+		if (sleep !== undefined && sleep >= wait && wouldPromote)
+			throw new Error(wait ? `This sleep exceeds wait_ms=${wait} and can't run in the background. ${advice}` : sleepError);
 		for (const running of this.live.values()) {
-			if (running.cwd === ctx.cwd && running.input.command === command)
+			if (running.background && running.cwd === ctx.cwd && running.input.command === command)
 				throw new Error(`Already running as ${running.row().id}. Don't restart; wait for its result or stop it with bg kill.`);
 		}
 
@@ -115,8 +142,8 @@ export class Jobs {
 		const log_path = join(tmpdir(), `pi-async-bash-${uuid}.log`);
 		const started = performance.now();
 		let progress = started, lastUpdate = -Infinity;
-		let reason: "abort" | "timeout" | "sleep" | undefined;
-		let watchdog: NodeJS.Timeout | undefined;
+		let reason: "abort" | "budget" | "timeout" | "sleep" | undefined;
+		let watchdog: NodeJS.Timeout | undefined, trailing: NodeJS.Timeout | undefined;
 		const output = new Output();
 		const result = Promise.withResolvers<Result>();
 		const batch = is_daemon ? undefined : this.batch;
@@ -126,22 +153,32 @@ export class Jobs {
 		});
 		const report = (event: string, snippet: string) =>
 			`${id}${name ? " " + name : ""}: ${event} · elapsed_s=${seconds(started)} · last_progress_ago_s=${seconds(progress)}\nlog_path: ${log_path}\n${snippet}`;
-		const watch = input.wake_on && watcher(input.wake_on, line => {
+		const watch = input.wake_on ? watcher(input.wake_on, lines => {
 			promote();
-			if (job.background) this.wake(report("wake_on matched", excerpt(line, 1024)));
-		});
+			if (!job.background) return;
+			this.wake(lines === undefined
+				? report("wake_on disabled: regex timed out; command continues", output.snippet(1024))
+				: report("wake_on matched", lines));
+		}) : undefined;
+		const preview = () => {
+			trailing = undefined;
+			lastUpdate = performance.now();
+			update?.({ content: content(output.preview().content), details: undefined });
+		};
 		const child = launch(shell, ctx, log_path, chunk => {
 			progress = performance.now();
 			watchdog?.refresh();
 			const part = output.append(chunk);
-			if (watch && child.active) watch(part);
-			if (!job.background && update && progress - lastUpdate >= 100) {
-				lastUpdate = progress;
-				update({ content: content(output.preview().content), details: undefined });
+			if (!child.stopping && (job.background || child.active)) watch?.feed(part);
+			if (!job.background && update && !trailing) {
+				const remaining = lastUpdate + 100 - progress;
+				if (remaining <= 0) preview();
+				else trailing = setTimeout(preview, remaining);
 			}
 		});
 		const stop = (why: NonNullable<typeof reason>) => {
-			if (!child.active && why !== "abort") return;
+			if (child.stopping && why === "timeout") return;
+			watch?.stop();
 			reason = why;
 			child.stop(why === "timeout" ? 124 : undefined);
 		};
@@ -150,9 +187,10 @@ export class Jobs {
 
 		const promote = () => {
 			if (!child.active || job.background) return;
-			if (sleep) return stop("sleep");
+			if (sleep !== undefined) return stop("sleep");
 			signal?.removeEventListener("abort", abort);
 			clearTimeout(timer);
+			clearTimeout(trailing);
 			job.background = true;
 			if (stall) watchdog = setTimeout(() => {
 				watchdog = undefined;
@@ -164,7 +202,7 @@ export class Jobs {
 		const timer = wait ? setTimeout(promote, wait) : undefined;
 		const job: Live = {
 			cwd: ctx.cwd, input, row, background: false, promote, force: child.force,
-			kill: () => { abort(); return done; },
+			kill: why => { stop(why ?? "abort"); return done; },
 		};
 		this.live.set(id, job);
 		batch?.start();
@@ -173,20 +211,26 @@ export class Jobs {
 			clearTimeout(timer);
 			clearTimeout(deadline);
 			clearTimeout(watchdog);
+			clearTimeout(trailing);
 			signal?.removeEventListener("abort", abort);
 			this.live.delete(id);
-			const killed = reason === "abort" || reason === "sleep";
+			const killed = reason === "abort" || reason === "sleep" || reason === "budget";
 			const timedOut = reason === "timeout";
+			watch?.stop();
 			const final: Row = { ...row(), status: killed ? "killed" : "exited", exit_code: code };
 			let message;
 			if (job.background) {
 				this.recent = [final, ...this.recent.slice(0, 9)];
-				const prefix = error ? `error: ${error.message}; ` : timedOut ? "timed out; " : "";
-				if (!killed) message = report(`${prefix}exited with code ${code}`, output.snippet(2048));
+				if (!killed || reason === "budget") {
+					const event = reason === "budget" ? "stopped at exitWaitMins" : timedOut ? "timed out" : undefined;
+					const detail = [event, error?.message, child.warning, `exited with code ${code}`].filter(Boolean).join("; ");
+					const matches = watch?.summary();
+					const tail = matches ? `wake_on matched: ${matches}\n${output.snippet(1024)}` : output.snippet(2048);
+					message = report(detail, tail);
+				}
 			} else if (error || killed) {
-				const failure = error ?? new Error(reason === "sleep" ? advice : "Command aborted");
-				unlink(log_path).then(() => result.reject(failure), result.reject);
-			} else result.resolve(output.reply(log_path, id, seconds(started), code, timedOut ? timeout : undefined));
+				result.resolve(output.aborted(log_path, error?.message ?? (reason === "sleep" ? sleepError : "Command aborted")));
+			} else result.resolve(output.reply(log_path, id, seconds(started), code, timedOut ? timeout : undefined, child.warning));
 			if (batch) batch.finish(message);
 			else if (message) this.wake(message);
 			this.changed();
