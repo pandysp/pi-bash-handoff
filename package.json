@@ -1,0 +1,46 @@
+{
+	"name": "pi-async-bash",
+	"version": "0.1.0",
+	"description": "Run short Pi shell commands inline and get notified when longer jobs finish.",
+	"keywords": [
+		"pi-package",
+		"pi",
+		"extension"
+	],
+	"license": "MIT",
+	"type": "module",
+	"files": [
+		"*.ts",
+		"DECISIONS.md"
+	],
+	"pi": {
+		"extensions": [
+			"./index.ts"
+		]
+	},
+	"scripts": {
+		"check": "tsc --noEmit",
+		"test": "vitest run",
+		"test:e2e": "vitest run test/pi.e2e.test.ts"
+	},
+	"peerDependencies": {
+		"@earendil-works/pi-coding-agent": ">=1.12.0",
+		"@earendil-works/pi-tui": ">=1.12.0"
+	},
+	"peerDependenciesMeta": {
+		"@earendil-works/pi-coding-agent": {
+			"optional": true
+		},
+		"@earendil-works/pi-tui": {
+			"optional": true
+		}
+	},
+	"devDependencies": {
+		"@earendil-works/pi-coding-agent": "1.12.0",
+		"@earendil-works/pi-tui": "1.12.0",
+		"@types/node": "^22",
+		"typebox": "1.3.27",
+		"typescript": "^5.7",
+		"vitest": "^4.1.12"
+	}
+}
