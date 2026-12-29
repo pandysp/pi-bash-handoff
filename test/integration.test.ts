@@ -50,6 +50,7 @@ test("auto promotion preserves early output, log, exit status, bounded excerpt a
 	expect(report).toMatch(/^\[SYSTEM NOTIFICATION - NOT USER INPUT\]/);
 	for (const part of [r.task_id, "build", "exited with code 8", "elapsed_s=", r.log_path, "END"]) expect(report).toContain(part);
 	expect(Buffer.byteLength(report)).toBeLessThan(2600);
+	expect(h.wake.mock.calls[0][0]).toMatchObject({ customType: "bash-handoff", display: false });
 	expect(h.wake.mock.calls[0][1]).toEqual({ triggerTurn: true, deliverAs: "steer" });
 	expect(read(r.log_path)).toBe("EARLY\n" + "1".padStart(6000, "0") + "END\n\n\n[exited with code 8]\n");
 	expect(r.status).toBe("running");

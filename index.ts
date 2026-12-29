@@ -98,7 +98,7 @@ export default function bashHandoff(pi: ExtensionAPI) {
 				return { consume: true };
 			});
 		}
-		const send = (text: string) => pi.sendMessage({ customType: "bash-handoff", content: text, display: true },
+		const send = (text: string) => pi.sendMessage({ customType: "bash-handoff", content: text, display: false },
 			{ triggerTurn: true, deliverAs: "steer" });
 		current.attach(send, (count, foreground) => {
 			canPromote = foreground && key !== "off";

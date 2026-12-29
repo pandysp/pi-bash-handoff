@@ -1,6 +1,6 @@
 {
 	"name": "pi-bash-handoff",
-	"version": "0.1.0",
+	"version": "0.1.1",
 	"description": "Run short Pi shell commands inline and hand off longer jobs to the background automatically.",
 	"repository": {
 		"type": "git",

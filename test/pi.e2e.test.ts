@@ -121,7 +121,10 @@ test.concurrent.each(["during", "after"])("real RPC: completion %s reload wakes 
 				expect(e.success, line).toBe(true);
 				if (when === "after" && e.data?.disposition === "handled") writeFileSync(join(cwd, "released"), "");
 			}
-			if (e.type === "message_end" && e.message.customType === "bash-handoff") wakes.push(e.message.content);
+			if (e.type === "message_end" && e.message.customType === "bash-handoff") {
+				expect(e.message.display).toBe(false);
+				wakes.push(e.message.content);
+			}
 			if (e.type === "tool_execution_end" && e.toolName === "codemode") {
 				expect(e.isError, line).toBeFalsy();
 				results.push(JSON.parse(e.result.content.at(-1).text));
