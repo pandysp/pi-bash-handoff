@@ -28,3 +28,8 @@
 - **Transfer work, not stale code.** Use the existing handover callbacks to recover live state and any messages in the reload gap. With no live process, rebuild from finished rows. Don't reinterpret an already running job on upgrade.
 - **Preserve stock behavior where possible.** Keep partial results on Esc, count the whole decoded stream for Pi's renderer, check timer ranges at execution so Anthropic strict sampling stays enabled, and only block repeat launches that `bg` can actually stop. Leave command classification to the renderer rather than overriding `pi-minimal-tools`.
 - [Regressions](test/regression.test.ts) exercise real processes, plus an offline capture of Pi's Anthropic request. [CLI tests](test/pi.e2e.test.ts) use the real Pi binaries and a local scripted model.
+
+## Andy · 2026-12-29 (v0.1.1 – v0.1.2)
+
+- **Hide wakeup notifications from TUI (`display: false`)**: Andy: *"so we need to hide this from the user. I hardly see the need for a user to see even a one liner"*. Running jobs stay visible via the footer status line (`bg: N running`); completion wakeups remain LLM plumbing only.
+- **Calm `<bash-notification>` XML envelope over ALL-CAPS `[SYSTEM NOTIFICATION]`**: Andy: *"I disagree. 99% of our workloads are frontier models inside pi"* / *"we ship this, yes"*. Aligns with Pi's native kebab-case XML convention (`<read-files>`, `<previous-summary>`, `<user-report>`).

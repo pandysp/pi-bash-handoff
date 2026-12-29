@@ -53,7 +53,7 @@ Both tools return objects in codemode, including in `only` mode. Enable codemode
 
 - **`bash`:** `{status, output, truncated, wall_time_seconds}`, plus `exit_code` when `exited` or `task_id` and `log_path` when `running`. Nonzero exits remain structured results. Size-limited results include `full_output_path` when available. If a command removes its log before Pi reads it, or a pipe stays open beyond the drain limit, `truncated: true` and `full_output_error` warn of missing output. Pi shows a 2,000-line/50 KiB tail; completed codemode results keep up to 1 MiB before cutting the middle.
 - **`bg`:** `{jobs: [...] }`. List returns running background jobs and the ten most recent finishes; kill returns the stopped job. Rows contain `id`, `status`, `command`, `is_daemon`, `log_path`, `elapsed_s`, `last_progress_ago_s` and, when available, `name` and `exit_code`. Read or grep the log directly.
-- **Notifications:** finite jobs started in one turn report together. The first finish waits at most 60 seconds for stragglers. Each report includes a 2 KiB tail; silence alerts include a 1 KiB tail. An explicit kill doesn't wake Pi.
+- **Notifications:** finite jobs started in one turn report together in a hidden `<bash-notification>` XML message (`display: false` in the TUI, so no chat bubble clutters the conversation). The first finish waits at most 60 seconds for stragglers. Each report includes a 2 KiB tail; silence alerts include a 1 KiB tail. An explicit kill doesn't wake Pi.
 - **Display:** `pi-minimal-tools` can summarize a promoted `tail -f` as “Read 1 file”. That label describes the command, not the job state. Expand with Ctrl+O or check `/bg`.
 
 ## Settings
