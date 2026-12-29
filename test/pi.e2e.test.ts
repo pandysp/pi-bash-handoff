@@ -88,7 +88,8 @@ for (const mode of ["json", "print"]) {
 			expect(requests).toHaveLength(3);
 			expect(requests[2].messages.slice(0, requests[1].messages.length)).toEqual(requests[1].messages);
 			const last = JSON.stringify(requests[2].messages.at(-1));
-			expect(last).toContain("[SYSTEM NOTIFICATION - NOT USER INPUT]");
+			expect(last).toContain("<bash-notification>");
+			expect(last).toContain("</bash-notification>");
 			expect(last).toContain("LATE");
 			expect(last).toContain("SECOND");
 			expect(last).toContain("exited with code 42");

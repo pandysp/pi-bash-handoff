@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.2
+
+- Replace the ALL-CAPS `[SYSTEM NOTIFICATION - NOT USER INPUT]` wakeup header with a clean `<bash-notification>...</bash-notification>` XML wrapper.
+
 ## 0.1.1
 
 - Hide background wakeup notifications from the Pi TUI (`display: false`) so raw `[SYSTEM NOTIFICATION]` blocks do not render as chat bubbles; wakeups still trigger turns and persist in the session log.
